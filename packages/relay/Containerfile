@@ -1,0 +1,52 @@
+# ── Stage 1: Install dependencies ─────────────────────────────────────────────
+FROM node:20-alpine AS deps
+
+RUN corepack enable && corepack prepare pnpm@latest --activate
+
+WORKDIR /app
+
+# Copy workspace manifests first — maximises layer cache reuse
+COPY pnpm-workspace.yaml package.json ./
+COPY packages/relay/package.json ./packages/relay/
+
+# Install all deps (dev included — tsc is needed in the build stage)
+RUN pnpm install --frozen-lockfile
+
+# ── Stage 2: Build ────────────────────────────────────────────────────────────
+FROM deps AS build
+
+WORKDIR /app
+
+COPY tsconfig.base.json ./
+COPY packages/relay/tsconfig.json ./packages/relay/
+COPY packages/relay/src ./packages/relay/src
+
+RUN pnpm --filter @salmon/relay build
+
+# ── Stage 3: Production image ─────────────────────────────────────────────────
+FROM node:20-alpine AS runtime
+
+RUN corepack enable && corepack prepare pnpm@latest --activate
+
+WORKDIR /app
+
+# Copy workspace manifests for production dep install
+COPY pnpm-workspace.yaml package.json ./
+COPY packages/relay/package.json ./packages/relay/
+
+# Install production deps only — no tsc, no tsx in the final image
+RUN pnpm install --frozen-lockfile --prod
+
+# Copy compiled output from build stage
+COPY --from=build /app/packages/relay/dist ./packages/relay/dist
+
+WORKDIR /app/packages/relay
+
+RUN addgroup -S relay && adduser -S relay -G relay
+USER relay
+
+ENV NODE_ENV=production
+
+EXPOSE 9090
+
+ENTRYPOINT ["node", "dist/index.js"]
